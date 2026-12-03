@@ -23,7 +23,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // they survive Midasbuy redeploys.
 const SEL = {
   cookie: ['[class*="PopCookie_btn_wrap_block"] > div:nth-child(1)'],
-  banner: '[class*="Banner_banner_wrap"]',
   adClose: [
     '[class*="PatFacePopWrapper_close-btn"]',
     '[class*="PopGetPoints_close"]',
@@ -38,6 +37,9 @@ const SEL = {
     '[class*="BindLoginPop_login_channel_box"] input[type="text"]',
     '[class*="BindLoginPop_login_channel_box"] input',
     '[class*="BindLoginPop"] input[type="text"]',
+    'input[type="text"]',
+    'input[type="tel"]',
+    'input[inputmode="numeric"]',
   ],
   okButton: [
     '[class*="BindLoginPop_btn_wrap"] > div > div',
@@ -136,6 +138,69 @@ async function closeAds(page) {
   }
 }
 
+
+async function findByText(page, texts) {
+  const handle = await page.evaluateHandle((texts) => {
+    const want = texts.map((t) => t.toLowerCase());
+    const vis = (el) => {
+      const r = el.getBoundingClientRect();
+      const st = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none';
+    };
+    let best = null;
+    for (const el of document.querySelectorAll('div,span,button,a,p,li')) {
+      const t = (el.innerText || '').trim().toLowerCase();
+      if (want.includes(t) && vis(el)) {
+        if (!best || el.querySelectorAll('*').length < best.querySelectorAll('*').length) best = el;
+      }
+    }
+    return best;
+  }, texts);
+  const el = handle.asElement();
+  if (!el) {
+    await handle.dispose().catch(() => {});
+    return null;
+  }
+  return el;
+}
+
+// Try CSS selectors first, then visible elements whose text matches.
+async function findAny(page, selectors, texts, timeout) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    for (const s of selectors) {
+      const h = await page.$(s).catch(() => null);
+      if (h) return h;
+    }
+    if (texts && texts.length) {
+      const h = await findByText(page, texts).catch(() => null);
+      if (h) return h;
+    }
+    await sleep(300);
+  }
+  return null;
+}
+
+async function diag(page, label) {
+  const info = await page
+    .evaluate(() => {
+      const out = [];
+      const q = '[class*="User"],[class*="Login"],[class*="Bind"],[class*="Sign"],[class*="Pop"],input,button';
+      for (const el of document.querySelectorAll(q)) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) continue;
+        out.push(
+          el.tagName.toLowerCase() + '.' + String(el.className).slice(0, 80) + ' | ' +
+            (el.innerText || '').trim().slice(0, 30).replace(/\s+/g, ' ')
+        );
+        if (out.length >= 30) break;
+      }
+      return { title: document.title, url: location.href, els: out };
+    })
+    .catch(() => ({}));
+  return label + ' ' + JSON.stringify(info);
+}
+
 // ---------------------------------------------------------------- the real lookup
 // Returns { status: 'ok', nickname } | { status: 'not_found' }; throws on technical failure.
 async function lookup(uid, ctx) {
@@ -170,28 +235,22 @@ async function lookup(uid, ctx) {
     });
 
     await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded', timeout: 40000 });
-    await acceptCookies(page);
 
-    try {
-      await page.waitForSelector(SEL.banner, { timeout: 30000 });
-    } catch (e) {
-      const info = await page
-        .evaluate(() => ({
-          title: document.title,
-          url: location.href,
-          text: (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 300).replace(/\s+/g, ' '),
-        }))
-        .catch(() => ({}));
-      throw new Error('PAGE_NOT_LOADED ' + JSON.stringify(info));
+    // cookie popup ("CONFIRM")
+    const ck = await findAny(page, SEL.cookie, ['confirm'], 6000);
+    if (ck) {
+      await safeClick(page, ck).catch(() => {});
+      await sleep(600);
     }
     await closeAds(page);
 
-    const idBtn = await findFirst(page, SEL.idButton, 15000);
-    if (!idBtn) throw new Error('ID_BUTTON_NOT_FOUND');
+    // open the "enter Player ID" dialog (user head / sign in)
+    const idBtn = await findAny(page, SEL.idButton, ['sign in', 'log in', 'login'], 30000);
+    if (!idBtn) throw new Error(await diag(page, 'ID_BUTTON_NOT_FOUND'));
     await safeClick(page, idBtn);
 
-    const input = await findFirst(page, SEL.idInput, 15000);
-    if (!input) throw new Error('ID_INPUT_NOT_FOUND');
+    const input = await findAny(page, SEL.idInput, [], 15000);
+    if (!input) throw new Error(await diag(page, 'ID_INPUT_NOT_FOUND'));
 
     // clear whatever is in the field, then type the UID
     await input.click({ clickCount: 3 }).catch(() => {});
@@ -208,7 +267,7 @@ async function lookup(uid, ctx) {
     }, input);
     await input.type(uid, { delay: 20 });
 
-    const ok = await findFirst(page, SEL.okButton, 8000);
+    const ok = await findAny(page, SEL.okButton, ['ok', 'confirm', 'login', 'log in'], 8000);
     capturing = true;
     if (ok) await safeClick(page, ok);
     else await page.keyboard.press('Enter');
