@@ -1,0 +1,17 @@
+{
+  "name": "pubg-nickname-api",
+  "version": "1.0.0",
+  "description": "PUBG Mobile nickname lookup API (Express + Puppeteer, via Midasbuy)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "express": "^4.21.2",
+    "puppeteer": "^24.3.0"
+  }
+}
